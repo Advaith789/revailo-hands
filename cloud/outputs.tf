@@ -11,3 +11,7 @@ output "table_name" {
 output "region" {
   value = var.region
 }
+
+output "results_bucket" {
+  value = aws_s3_bucket.results.bucket
+}

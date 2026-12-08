@@ -26,3 +26,9 @@ variable "log_retention_days" {
   type        = number
   default     = 1
 }
+
+variable "worker_max_concurrency" {
+  description = "account wide cap on concurrent worker invocations accross all executions"
+  type        = number
+  default     = 10
+}

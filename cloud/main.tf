@@ -28,6 +28,12 @@ resource "aws_dynamodb_table" "results" {
   }
 }
 
+# add bucket
+resource "aws_s3_bucket" "results" {
+  bucket        = "${var.name}-results-${local.account_id}"
+  force_destroy = true
+}
+
 # --------------------------------------------------------------------------- worker Lambda
 
 data "archive_file" "worker" {
@@ -78,15 +84,16 @@ resource "aws_iam_role_policy" "worker" {
 }
 
 resource "aws_lambda_function" "worker" {
-  function_name    = local.function_name
-  role             = aws_iam_role.worker.arn
-  runtime          = "python3.13"
-  architectures    = ["arm64"]
-  handler          = "worker.handler"
-  filename         = data.archive_file.worker.output_path
-  source_code_hash = data.archive_file.worker.output_base64sha256
-  memory_size      = 128
-  timeout          = 10
+  function_name                  = local.function_name
+  role                           = aws_iam_role.worker.arn
+  runtime                        = "python3.13"
+  architectures                  = ["arm64"]
+  handler                        = "worker.handler"
+  filename                       = data.archive_file.worker.output_path
+  source_code_hash               = data.archive_file.worker.output_base64sha256
+  memory_size                    = 128
+  timeout                        = 10
+  reserved_concurrent_executions = var.worker_max_concurrency
 
   environment {
     variables = {
@@ -131,6 +138,14 @@ data "aws_iam_policy_document" "sfn" {
     resources = [
       aws_lambda_function.worker.arn,
       "${aws_lambda_function.worker.arn}:*",
+    ]
+  }
+
+  statement {
+    sid     = "WriteResultObjectOnly"
+    actions = ["s3:PutObject"]
+    resources = [
+      "${aws_s3_bucket.results.arn}/*"
     ]
   }
 }
@@ -195,6 +210,24 @@ resource "aws_sfn_state_machine" "pages" {
                   "Lambda.SdkClientException",
                   "Lambda.TooManyRequestsException",
                 ]
+                IntervalSeconds = 1
+                MaxAttempts     = 3
+                BackoffRate     = 2
+                JitterStrategy  = "FULL"
+              }]
+              Next = "UploadResult"
+            }
+            UploadResult = {
+              Type     = "Task"
+              Resource = "arn:${data.aws_partition.current.partition}:states:::aws-sdk:s3:putObject"
+              Parameters = {
+                Bucket   = aws_s3_bucket.results.bucket
+                "Key.$"  = "States.Format('{}_{}.txt', $.job_id, $.page_no)"
+                "Body.$" = "States.JsonToString($)"
+              }
+              ResultPath = null
+              Retry = [{
+                ErrorEquals     = ["States.TaskFailed"]
                 IntervalSeconds = 1
                 MaxAttempts     = 3
                 BackoffRate     = 2
